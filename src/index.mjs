@@ -2,13 +2,16 @@ import {OAuthProvider,insufficientScope} from '@cloudflare/workers-oauth-provide
 import {env as workerEnv} from 'cloudflare:workers';
 import {AppError,WardrobeStore} from './store.mjs';
 import {configured,sessionUser,startGoogle,finishGoogle,logout} from './auth.mjs';
-import {escapeHtml as e,page,redirect,randomToken,sameOrigin,secureHeaders} from './security.mjs';
+import {escapeHtml as e,page,redirect,randomToken,sameOrigin,secureHeaders,oauthFormHeaders} from './security.mjs';
 import {makeMcpHandler} from './mcp.mjs';
 
 const webActor=u=>({userId:u.id,scopes:['mcp:read','mcp:write']});
 function withHeaders(response,extra) {
   const headers=new Headers(response.headers);
-  for(const [name,v] of extra) if(name.toLowerCase()!=='set-cookie')headers.set(name,v);
+  for(const [name,v] of extra) {
+    if(name.toLowerCase()==='content-security-policy')headers.append(name,v);
+    else if(name.toLowerCase()!=='set-cookie')headers.set(name,v);
+  }
   for(const c of extra.getSetCookie())headers.append('Set-Cookie',c);
   return new Response(response.body,{status:response.status,headers});
 }
@@ -35,7 +38,7 @@ const authRouter={
      const user=await sessionUser(request,env);
      if(!user)return await startGoogle(request,env,url.pathname+url.search);
      const detail=await helper.describeConsent(parsed),tx=await helper.beginConsent(parsed);
-     return withHeaders(page('Connect an AI assistant','<h1>Connect your wardrobe</h1><section><p>Signed in as <strong>'+e(user.display_name)+'</strong></p><p>Client: '+e(detail.clientName)+' (name may be unverified)</p><p>Destination: '+e(detail.redirectHost)+'</p>'+(detail.clientDomain?'<p>Verified client domain: '+e(detail.clientDomain)+'</p>':'')+(detail.redirectIsLoopback?'<p>Warning: a local process may receive this authorization.</p>':'')+'<p>Read access reveals items in wardrobes you can access. Write access lets this client add items to wardrobes you can edit. Authorization may be refreshed for up to seven days.</p><form method="post" action="/authorize"><input type="hidden" name="handle" value="'+e(tx.handle)+'"><button name="choice" value="read">Allow read only</button><button name="choice" value="write">Allow read and add items</button><button name="choice" value="deny">Deny</button></form></section>'),tx.headers);
+     return withHeaders(page('Connect an AI assistant','<h1>Connect your wardrobe</h1><section><p>Signed in as <strong>'+e(user.display_name)+'</strong></p><p>Client: '+e(detail.clientName)+' (name may be unverified)</p><p>Destination: '+e(detail.redirectHost)+'</p>'+(detail.clientDomain?'<p>Verified client domain: '+e(detail.clientDomain)+'</p>':'')+(detail.redirectIsLoopback?'<p>Warning: a local process may receive this authorization.</p>':'')+'<p>Read access reveals items in wardrobes you can access. Write access lets this client add items to wardrobes you can edit. Authorization may be refreshed for up to seven days.</p><form method="post" action="/authorize"><input type="hidden" name="handle" value="'+e(tx.handle)+'"><button name="choice" value="read">Allow read only</button><button name="choice" value="write">Allow read and add items</button><button name="choice" value="deny">Deny</button></form></section>',200,oauthFormHeaders(detail.redirectUri)),tx.headers);
     }
     if(request.method==='POST'){
      sameOrigin(request,env.APP_ORIGIN);
@@ -65,7 +68,7 @@ const authRouter={
    }
    if(path==='/'&&request.method==='GET'){
      const user=await sessionUser(request,env);
-     if(!user)return page('Wardrobe','<h1>Your wardrobe, in view.</h1><p>A private catalog you can share with people and connect to your AI assistant.</p><form method="post" action="/auth/login"><button>Continue with Google</button></form>');
+     if(!user)return page('Wardrobe','<h1>Your wardrobe, in view.</h1><p>A private catalog you can share with people and connect to your AI assistant.</p><form method="post" action="/auth/login"><button>Continue with Google</button></form>',200,oauthFormHeaders('https://accounts.google.com'));
      const actor=webActor(user),wardrobes=await store.lists(actor),selected=wardrobes.find(x=>x.id===url.searchParams.get('wardrobe'))||wardrobes[0];
      const items=selected?await store.listItems(actor,selected.id):[];
      const nav=wardrobes.map(w=>'<li><a href="/?wardrobe='+encodeURIComponent(w.id)+'">'+e(w.name)+'</a> <small>'+e(w.role)+'</small></li>').join('');

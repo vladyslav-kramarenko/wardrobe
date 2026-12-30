@@ -17,6 +17,7 @@ test('Worker runtime: health, OAuth discovery and challenge, fail-closed alterna
   const health=await mf.dispatchFetch(origin+'/health');assert.equal(health.status,200);assert.equal((await health.json()).configured,true);
   const browse=await mf.dispatchFetch(origin+'/');assert.equal(browse.status,200);assert.match(await browse.text(),/Continue with Google/);
   assert.equal(browse.headers.get('referrer-policy'),'same-origin');
+  assert.match(browse.headers.get('content-security-policy'),/form-action 'self' https:\/\/accounts\.google\.com;/);
   for(const rejectedOrigin of ['null','https://other.example.test',undefined]){
    const rejected=await mf.dispatchFetch(origin+'/auth/login',{method:'POST',headers:rejectedOrigin===undefined?{}:{origin:rejectedOrigin},redirect:'manual'});
    assert.equal(rejected.status,403);
@@ -39,6 +40,9 @@ test('Worker runtime: health, OAuth discovery and challenge, fail-closed alterna
   const authURL=new URL(meta.authorization_endpoint);authURL.search=new URLSearchParams({client_id:client.client_id,redirect_uri:redirectUri,response_type:'code',state:'synthetic-state',scope:'mcp:read mcp:write offline_access',code_challenge:await pkce(verifier),code_challenge_method:'S256',resource:origin+'/mcp'}).toString();
   const baseCookie='__Host-wardrobe_session='+session;
   const consent=await mf.dispatchFetch(authURL,{headers:{cookie:baseCookie}});assert.equal(consent.status,200);
+  const consentCsp=consent.headers.get('content-security-policy');
+  assert.match(consentCsp,/default-src 'none'/);assert.match(consentCsp,/form-action 'self' https:\/\/client\.example\.test;/);
+  const signedIn=await mf.dispatchFetch(origin+'/',{headers:{cookie:baseCookie}});assert.equal(signedIn.status,200);assert.match(signedIn.headers.get('content-security-policy'),/form-action 'self';/);
   const form=await consent.text();const handle=form.match(/name="handle" value="([^"]+)"/)?.[1];assert.ok(handle);
   const consentCookies=consent.headers.getSetCookie().map(c=>c.split(';')[0]).join('; ');
   const approval=await mf.dispatchFetch(meta.authorization_endpoint,{method:'POST',headers:{cookie:baseCookie+'; '+consentCookies,origin,'content-type':'application/x-www-form-urlencoded'},body:new URLSearchParams({handle,choice:'write'}).toString(),redirect:'manual'});
