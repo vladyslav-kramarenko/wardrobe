@@ -16,6 +16,14 @@ test('Worker runtime: health, OAuth discovery and challenge, fail-closed alterna
   for(const statement of sql.split(/;\s*(?=(?:CREATE|PRAGMA|$))/i).map(s=>s.trim()).filter(Boolean))await db.prepare(statement).run();
   const health=await mf.dispatchFetch(origin+'/health');assert.equal(health.status,200);assert.equal((await health.json()).configured,true);
   const browse=await mf.dispatchFetch(origin+'/');assert.equal(browse.status,200);assert.match(await browse.text(),/Continue with Google/);
+  assert.equal(browse.headers.get('referrer-policy'),'same-origin');
+  for(const rejectedOrigin of ['null','https://other.example.test',undefined]){
+   const rejected=await mf.dispatchFetch(origin+'/auth/login',{method:'POST',headers:rejectedOrigin===undefined?{}:{origin:rejectedOrigin},redirect:'manual'});
+   assert.equal(rejected.status,403);
+  }
+  const login=await mf.dispatchFetch(origin+'/auth/login',{method:'POST',headers:{origin},redirect:'manual'});
+  assert.equal(login.status,303);assert.equal(login.headers.get('referrer-policy'),'no-referrer');
+  const google=new URL(login.headers.get('location'));assert.equal(google.origin,'https://accounts.google.com');assert.equal(google.searchParams.get('redirect_uri'),origin+'/auth/google/callback');assert.equal(google.searchParams.get('code_challenge_method'),'S256');
   const api=await mf.dispatchFetch(origin+'/api/wardrobes');assert.equal(api.status,401);
   const mcp=await mf.dispatchFetch(origin+'/mcp',{method:'POST',headers:{'content-type':'application/json','accept':'application/json, text/event-stream'},body:JSON.stringify({jsonrpc:'2.0',id:1,method:'tools/list',params:{}})});
   assert.equal(mcp.status,401);assert.match(mcp.headers.get('www-authenticate'),/Bearer/i);
