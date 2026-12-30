@@ -5,7 +5,10 @@ import {configured,sessionUser,startGoogle,finishGoogle,logout} from './auth.mjs
 import {escapeHtml as e,page,redirect,randomToken,sameOrigin,secureHeaders,oauthFormHeaders} from './security.mjs';
 import {makeMcpHandler} from './mcp.mjs';
 import {landing,catalogView,newItemView,itemView,manageView,connectView} from './views.mjs';
-import {limitedForm,limitedBody,photoIds,uploadPhoto,getPhoto,MAX_PHOTO} from './media.mjs';
+import {limitedForm,limitedBody,photoIds,uploadPhoto,getPhoto,MAX_PHOTO,validatePhoto,mediaKey} from './media.mjs';
+
+import {cloudflareRecognizer,recognizePhoto,MAX_SCAN} from './recognition.mjs';
+import {recognitionClient} from './recognition-client.mjs';
 
 const webActor=u=>({userId:u.id,scopes:['mcp:read','mcp:write']});
 function withHeaders(response,extra) {
@@ -27,7 +30,11 @@ const authRouter={
  async fetch(request,env){
   const url=new URL(request.url), path=url.pathname;
   try {
-   if(path==='/health' && request.method==='GET')return json({service:'wardrobe',mode:env.RUNTIME_MODE||'disabled',configured:configured(env)});
+   if(path==='/health' && request.method==='GET'){
+     const aiBinding=typeof env.AI?.run==='function';let aiQuotaReady=false;
+     if(aiBinding&&configured(env)){try{await env.DB.prepare('SELECT 1 FROM ai_scan_attempts LIMIT 1').first();aiQuotaReady=true;}catch{}}
+     return json({service:'wardrobe',mode:env.RUNTIME_MODE||'disabled',configured:configured(env),ai:{binding:aiBinding,quotaReady:aiQuotaReady}});
+   }
    if(!configured(env))return page('Wardrobe preview','<h1>Wardrobe</h1><p>The private preview is not configured yet.</p>',503);
    if(url.origin!==env.APP_ORIGIN)throw new AppError(400,'Use the canonical preview URL');
    if(path==='/auth/google/callback'&&request.method==='GET')return await finishGoogle(request,env);
@@ -54,6 +61,17 @@ const authRouter={
     }
    }
    const store=new WardrobeStore(env.DB);
+   if(path==='/assets/recognition.js'&&request.method==='GET'){
+     return new Response(recognitionClient,{headers:secureHeaders({'Content-Type':'text/javascript; charset=utf-8'})});
+   }
+   if(path==='/api/items/recognize'&&request.method==='POST'){
+     sameOrigin(request,env.APP_ORIGIN);const actor=webActor(await requireUser(request,env));
+     const form=await limitedForm(request,MAX_SCAN+32000),wid=form.get('wardrobe_id');
+     await store.wardrobe(actor,wid,'write');
+     if(!env.AI||typeof env.AI.run!=='function')throw new AppError(503,'AI recognition is not available yet. Enter details manually.');
+     return json(await recognizePhoto({db:env.DB,actor,wardrobeId:wid,file:form.get('photo'),provider:cloudflareRecognizer(env.AI)}));
+   }
+
    if(path==='/api/wardrobes'&&request.method==='GET')return json(await store.lists(webActor(await requireUser(request,env))));
    if(path==='/api/items'&&request.method==='GET')return json(await store.listItems(webActor(await requireUser(request,env)),url.searchParams.get('wardrobe_id'),url.searchParams.get('q')||'',Number(url.searchParams.get('limit')||50),Number(url.searchParams.get('offset')||0)));
    if(path==='/api/items'&&request.method==='POST'){
@@ -66,8 +84,18 @@ const authRouter={
    const goManage=(id,notice)=>redirect('/wardrobes/manage?'+new URLSearchParams({wardrobe:id,notice}));
    if(request.method==='POST'&&['/items/add','/items/update','/items/status','/wardrobes/create','/wardrobes/rename','/wardrobes/grant','/wardrobes/revoke','/media/upload'].includes(path)){
      sameOrigin(request,env.APP_ORIGIN);const actor=webActor(await requireUser(request,env));
-     const form=await limitedForm(request,path==='/media/upload'?MAX_PHOTO+32000:16000),a=Object.fromEntries(form);
-     if(path==='/items/add')return goItem((await store.add(actor,a.wardrobe_id,a,a.request_id)).item);
+     const form=await limitedForm(request,['/media/upload','/items/add'].includes(path)?MAX_PHOTO+32000:16000),a=Object.fromEntries(form);
+     if(path==='/items/add'){
+       await store.wardrobe(actor,a.wardrobe_id,'write');
+       const photo=a.photo?.size?await validatePhoto(a.photo):null;
+       if(photo&&!env.MEDIA)throw new AppError(503,'Photo storage unavailable');
+       const result=await store.add(actor,a.wardrobe_id,a,a.request_id);
+       if(photo&&result.created){
+         try{await store.getItem(actor,result.item.wardrobe_id,result.item.id,'write');await env.MEDIA.put(mediaKey(result.item),photo.bytes,{httpMetadata:{contentType:photo.type}});}
+         catch{return page('Item saved','<h1>Item saved, photo not uploaded</h1><p>'+e(result.item.name)+'</p><p><a href="/item?'+e(new URLSearchParams({wardrobe:result.item.wardrobe_id,item:result.item.id}).toString())+'">Open item to upload photo</a></p>');}
+       }
+       return goItem(result.item);
+     }
      if(path==='/items/update')return goItem(await store.updateItem(actor,a.wardrobe_id,a.item_id,a));
      if(path==='/items/status'){const i=await store.setStatus(actor,a.wardrobe_id,a.item_id,a.status);return goWardrobe(i.wardrobe_id,{status:i.status});}
      if(path==='/wardrobes/create')return goWardrobe((await store.createWardrobe(actor,a.name,a.request_id)).id);
@@ -79,7 +107,7 @@ const authRouter={
    if(request.method==='GET'&&['/item','/items/new','/wardrobes/manage','/media/photo','/connect'].includes(path)){
      const actor=webActor(await requireUser(request,env)),wid=url.searchParams.get('wardrobe'),iid=url.searchParams.get('item');
      if(path==='/connect')return connectView(env.APP_ORIGIN);
-     if(path==='/items/new')return newItemView(await store.wardrobe(actor,wid,'write'));
+     if(path==='/items/new')return newItemView(await store.wardrobe(actor,wid,'write'),!!env.AI);
      if(path==='/wardrobes/manage'){const w=await store.wardrobe(actor,wid,'owner');return manageView(w,await store.listGrants(actor,wid),['Name updated.','Access updated.','Access revoked.'].includes(url.searchParams.get('notice'))?url.searchParams.get('notice'):'');}
      const i=await store.getItem(actor,wid,iid);
      if(path==='/media/photo')return await getPhoto(env.MEDIA,i);

@@ -22,6 +22,16 @@ test('DEV preview fails closed without secrets and removes the temporary secret 
     const stub=`#!/usr/bin/env node
 const fs=require('node:fs'), assert=require('node:assert/strict');
 const args=process.argv.slice(2);
+if(args[1]==='d1'){
+ assert.deepEqual(args.slice(0,7),['wrangler','d1','execute','DB','--remote','--yes','--file']);
+ assert.ok(args[7].endsWith('migrations/0002_ai_scan_attempts.sql'));
+ assert.equal(args[8],'--config');
+ const cfg=JSON.parse(fs.readFileSync(args[9],'utf8'));
+ assert.deepEqual(cfg.d1_databases,[{binding:'DB',database_name:'wardrobe-dev-db',database_id:'00000000-0000-0000-0000-000000000000'}]);
+ assert.equal(fs.statSync(args[9]).mode & 0o777,0o600);
+ fs.writeFileSync('migration-file-path',args[9]);
+ process.exit(0);
+}
 assert.deepEqual(args.slice(0,6),['wrangler','preview','--name','dev','--config','wrangler.local.jsonc']);
 assert.equal(args[6],'--secrets-file');
 const file=args[7];
@@ -33,6 +43,7 @@ fs.writeFileSync('file-path',file);
     const ok=spawnSync(process.execPath,[script],{cwd:dir,env:{...env,...secrets},encoding:'utf8'});
     assert.equal(ok.status,0,ok.stderr);
     assert.ok(!existsSync(readFileSync(join(dir,'file-path'),'utf8')));
+    assert.ok(!existsSync(readFileSync(join(dir,'migration-file-path'),'utf8')));
     assert.ok(!readFileSync(join(dir,'wrangler.local.jsonc'),'utf8').includes('synthetic-secret'));
     assert.ok(!(ok.stdout+ok.stderr).includes('synthetic-secret'));
   }finally{rmSync(dir,{recursive:true,force:true});}

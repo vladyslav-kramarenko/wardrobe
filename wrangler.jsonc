@@ -7,6 +7,7 @@
   "workers_dev": true,
   "vars": { "RUNTIME_MODE": "disabled", "APP_ORIGIN": "https://wardrobe.kramarenko.info" },
   "previews": {
+    "ai": {"binding":"AI"},
     "vars": {
       "RUNTIME_MODE": "preview",
       "APP_ORIGIN": "https://dev-wardrobe.kramarenko-vladyslav-92.workers.dev"

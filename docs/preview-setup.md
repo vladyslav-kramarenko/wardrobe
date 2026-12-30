@@ -11,3 +11,9 @@ Current Worker: wardrobe. The anticipated stable DEV hostname is dev-wardrobe.kr
 7. Use only synthetic media in DEV; R2 access is mediated by the authenticated Worker. Do not expose R2 or real data; production remains disabled. Public release requires actual auth review, invite/share management, revocation/recovery, abuse and privacy controls.
 
 The public Wrangler template intentionally has placeholder resource IDs. Do not replace them in Git. A git-integrated build token can deploy the Worker but is not equivalent to the existing read-only Cloudflare account token in master.
+
+## AI recognition (DEV only)
+
+The preview configuration adds the Workers AI binding, without a separate API key. The preview script explicitly attempts the idempotent additive migration 0002 against the exact DEV D1 binding using the existing build token. If it lacks D1 write permission, the preview still deploys; apply the contents of [0002_ai_scan_attempts.sql](../migrations/0002_ai_scan_attempts.sql) in the DEV D1 console only. Do not modify token permissions or use PROD. Verify GET /health returns ai.binding=true and ai.quotaReady=true. The health route never runs inference.
+
+The application reserves each attempt atomically before calling Gemma (30 global and 10 per user per UTC day; no retries). This is an application request limit, not Cloudflare account-wide Neuron metering or a billing guarantee. Check the Cloudflare plan and usage before any real test. Use synthetic clothing images and no personal photos in the preview. Verify recognition quality, actual usage and failure behavior before public launch. Google fallback is deferred; no Google API credentials or external provider calls are needed.

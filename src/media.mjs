@@ -22,11 +22,15 @@ function typeOf(bytes){
  if(match(0,[82,73,70,70])&&match(8,[87,69,66,80]))return 'image/webp';
  return null;
 }
-export async function uploadPhoto(bucket,item,file){
- if(!bucket)throw new AppError(503,'Photo storage unavailable');
+export async function validatePhoto(file){
  if(!file||typeof file.arrayBuffer!=='function'||file.size<12||file.size>MAX_PHOTO)throw new AppError(400,'Choose an image up to 4 MB');
  const bytes=new Uint8Array(await file.arrayBuffer()),type=typeOf(bytes);
  if(!type||file.type!==type)throw new AppError(400,'Unsupported image format');
+ return {bytes,type};
+}
+export async function uploadPhoto(bucket,item,file){
+ if(!bucket)throw new AppError(503,'Photo storage unavailable');
+ const {bytes,type}=await validatePhoto(file);
  await bucket.put(mediaKey(item),bytes,{httpMetadata:{contentType:type}});
 }
 export async function getPhoto(bucket,item){

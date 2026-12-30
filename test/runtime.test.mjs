@@ -71,8 +71,22 @@ test('Worker runtime: health, OAuth discovery and challenge, fail-closed alterna
   assert.equal((await post('/items/status',{wardrobe_id:'wa',item_id:uid,status:'active'})).status,303);
   const photo=new FormData();photo.set('wardrobe_id','wa');photo.set('item_id',uid);
   photo.set('photo',new Blob([Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jWk0AAAAASUVORK5CYII=','base64')],{type:'image/png'}),'test.png');
+  // AI binding intentionally absent: no real inference or paid calls. Auth/CSRF still enforced.
+  assert.equal((await post('/api/items/recognize',photo,cookieB)).status,404);
+  assert.equal((await post('/api/items/recognize',photo)).status,503);
+  const noOrigin=await mf.dispatchFetch(origin+'/api/items/recognize',{method:'POST',headers:{cookie:cookieA},body:new URLSearchParams({wardrobe_id:'wa'})});
+  assert.equal(noOrigin.status,403);
+  const anon=await mf.dispatchFetch(origin+'/api/items/recognize',{method:'POST',headers:{origin},body:new URLSearchParams({wardrobe_id:'wa'})});
+  assert.equal(anon.status,401);
   const deniedPhoto=await post('/media/upload',photo,cookieB);assert.equal(deniedPhoto.status,404,(await deniedPhoto.text()).match(/<h1>(.*?)<\/h1>/)?.[1]);
   assert.equal((await post('/media/upload',photo)).status,303);
+  const createPhoto=new FormData();createPhoto.set('wardrobe_id','wa');createPhoto.set('name','Photo item');createPhoto.set('category','Shirts');createPhoto.set('request_id','photo-creation');createPhoto.set('photo',photo.get('photo'));
+  const created=await post('/items/add',createPhoto);assert.equal(created.status,303);
+  const createdId=new URL(created.headers.get('location'),origin).searchParams.get('item');
+  assert.equal((await get('/media/photo?wardrobe=wa&item='+createdId)).status,200);
+  assert.equal((await get('/media/photo?wardrobe=wa&item='+createdId,cookieB)).status,404);
+  assert.equal((await post('/items/add',createPhoto)).status,303);
+  assert.equal((await db.prepare("SELECT count(*) AS n FROM items WHERE request_id='photo-creation'").first()).n,1);
   const photoPath='/media/photo?wardrobe=wa&item='+uid;
   assert.equal((await get(photoPath,cookieB)).status,404);
   const photoResponse=await get(photoPath);assert.equal(photoResponse.status,200);assert.equal(photoResponse.headers.get('content-type'),'image/png');assert.ok((await photoResponse.arrayBuffer()).byteLength>12);
