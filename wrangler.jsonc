@@ -1,0 +1,20 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "wardrobe",
+  "main": "src/index.mjs",
+  "compatibility_date": "2026-12-30",
+  "compatibility_flags": ["nodejs_compat"],
+  "workers_dev": true,
+  "vars": { "RUNTIME_MODE": "disabled", "APP_ORIGIN": "https://wardrobe.kramarenko.info" },
+  "previews": {
+    "vars": {
+      "RUNTIME_MODE": "preview",
+      "APP_ORIGIN": "https://dev-wardrobe.kramarenko-vladyslav-92.workers.dev"
+    },
+    "d1_databases": [
+      {"binding":"DB", "database_name":"wardrobe-dev-db", "database_id":"REPLACE_WITH_DEV_D1_ID", "migrations_dir":"migrations"}
+    ],
+    "r2_buckets": [{"binding":"MEDIA", "bucket_name":"wardrobe-dev-media"}],
+    "kv_namespaces": [{"binding":"OAUTH_KV", "id":"REPLACE_WITH_DEV_KV_ID"}]
+  }
+}
