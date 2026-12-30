@@ -11,3 +11,5 @@ Current Worker: wardrobe. The anticipated stable DEV hostname is dev-wardrobe.kr
 7. Do not expose R2 or real data; production remains disabled. Public release requires actual auth review, invite/share management, revocation/recovery, abuse and privacy controls.
 
 The public Wrangler template intentionally has placeholder resource IDs. Do not replace them in Git. A git-integrated build token can deploy the Worker but is not equivalent to the existing read-only Cloudflare account token in master.
+
+After changing Preview build variables or enabling Preview URLs, retry the failed Preview build or push a new commit to `dev`. A successful GitHub CI run alone does not prove that Cloudflare created a working Preview URL.
