@@ -4,6 +4,8 @@ import {AppError,WardrobeStore} from './store.mjs';
 import {configured,sessionUser,startGoogle,finishGoogle,logout} from './auth.mjs';
 import {escapeHtml as e,page,redirect,randomToken,sameOrigin,secureHeaders,oauthFormHeaders} from './security.mjs';
 import {makeMcpHandler} from './mcp.mjs';
+import {landing,catalogView,newItemView,itemView,manageView,connectView} from './views.mjs';
+import {limitedForm,limitedBody,photoIds,uploadPhoto,getPhoto,MAX_PHOTO} from './media.mjs';
 
 const webActor=u=>({userId:u.id,scopes:['mcp:read','mcp:write']});
 function withHeaders(response,extra) {
@@ -53,31 +55,46 @@ const authRouter={
    }
    const store=new WardrobeStore(env.DB);
    if(path==='/api/wardrobes'&&request.method==='GET')return json(await store.lists(webActor(await requireUser(request,env))));
-   if(path==='/api/items'&&request.method==='GET')return json(await store.listItems(webActor(await requireUser(request,env)),url.searchParams.get('wardrobe_id'),url.searchParams.get('q')||''));
+   if(path==='/api/items'&&request.method==='GET')return json(await store.listItems(webActor(await requireUser(request,env)),url.searchParams.get('wardrobe_id'),url.searchParams.get('q')||'',Number(url.searchParams.get('limit')||50),Number(url.searchParams.get('offset')||0)));
    if(path==='/api/items'&&request.method==='POST'){
      sameOrigin(request,env.APP_ORIGIN);const actor=webActor(await requireUser(request,env));
-     const length=Number(request.headers.get('content-length')||0);if(length>16000)throw new AppError(413,'Request too large');
-     const raw=await request.text();if(raw.length>16000)throw new AppError(413,'Request too large');
-     let a;try{a=JSON.parse(raw);}catch{throw new AppError(400,'Invalid JSON');}
-     if(!a||typeof a!=='object')throw new AppError(400,'Invalid item');
-     const result=await store.add(actor,a.wardrobe_id,a,a.request_id);return json(result,result.created?201:200);
+     let a;try{a=JSON.parse(new TextDecoder().decode(await limitedBody(request,16000)));}catch(error){if(error instanceof AppError)throw error;throw new AppError(400,'Invalid JSON');}
+     const result=await store.add(actor,a?.wardrobe_id,a,a?.request_id);return json(result,result.created?201:200);
    }
-   if(path==='/items/add'&&request.method==='POST'){
-     sameOrigin(request,env.APP_ORIGIN);const actor=webActor(await requireUser(request,env)), form=await request.formData(),a=Object.fromEntries(form);
-     await store.add(actor,a.wardrobe_id,a,a.request_id);return redirect('/?wardrobe='+encodeURIComponent(a.wardrobe_id));
+   const goWardrobe=(id,more={})=>redirect('/?'+new URLSearchParams({wardrobe:id,...more}));
+   const goItem=(i)=>redirect('/item?'+new URLSearchParams({wardrobe:i.wardrobe_id,item:i.id}));
+   const goManage=(id,notice)=>redirect('/wardrobes/manage?'+new URLSearchParams({wardrobe:id,notice}));
+   if(request.method==='POST'&&['/items/add','/items/update','/items/status','/wardrobes/create','/wardrobes/rename','/wardrobes/grant','/wardrobes/revoke','/media/upload'].includes(path)){
+     sameOrigin(request,env.APP_ORIGIN);const actor=webActor(await requireUser(request,env));
+     const form=await limitedForm(request,path==='/media/upload'?MAX_PHOTO+32000:16000),a=Object.fromEntries(form);
+     if(path==='/items/add')return goItem((await store.add(actor,a.wardrobe_id,a,a.request_id)).item);
+     if(path==='/items/update')return goItem(await store.updateItem(actor,a.wardrobe_id,a.item_id,a));
+     if(path==='/items/status'){const i=await store.setStatus(actor,a.wardrobe_id,a.item_id,a.status);return goWardrobe(i.wardrobe_id,{status:i.status});}
+     if(path==='/wardrobes/create')return goWardrobe((await store.createWardrobe(actor,a.name,a.request_id)).id);
+     if(path==='/wardrobes/rename'){const w=await store.renameWardrobe(actor,a.wardrobe_id,a.name);return goManage(w.id,'Name updated.');}
+     if(path==='/wardrobes/grant'){await store.grant(actor,a.wardrobe_id,a.email,a.role);return goManage(a.wardrobe_id,'Access updated.');}
+     if(path==='/wardrobes/revoke'){await store.revoke(actor,a.wardrobe_id,a.user_id);return goManage(a.wardrobe_id,'Access revoked.');}
+     if(path==='/media/upload'){const i=await store.getItem(actor,a.wardrobe_id,a.item_id,'write');await uploadPhoto(env.MEDIA,i,a.photo);return goItem(i);}
+   }
+   if(request.method==='GET'&&['/item','/items/new','/wardrobes/manage','/media/photo','/connect'].includes(path)){
+     const actor=webActor(await requireUser(request,env)),wid=url.searchParams.get('wardrobe'),iid=url.searchParams.get('item');
+     if(path==='/connect')return connectView(env.APP_ORIGIN);
+     if(path==='/items/new')return newItemView(await store.wardrobe(actor,wid,'write'));
+     if(path==='/wardrobes/manage'){const w=await store.wardrobe(actor,wid,'owner');return manageView(w,await store.listGrants(actor,wid),['Name updated.','Access updated.','Access revoked.'].includes(url.searchParams.get('notice'))?url.searchParams.get('notice'):'');}
+     const i=await store.getItem(actor,wid,iid);
+     if(path==='/media/photo')return await getPhoto(env.MEDIA,i);
+     const w=await store.wardrobe(actor,wid);return itemView(w,i,(await photoIds(env.MEDIA,[i])).has(i.id),url.searchParams.get('edit')==='1');
    }
    if(path==='/'&&request.method==='GET'){
      const user=await sessionUser(request,env);
-     if(!user)return page('Wardrobe','<h1>Your wardrobe, in view.</h1><p>A private catalog you can share with people and connect to your AI assistant.</p><form method="post" action="/auth/login"><button>Continue with Google</button></form>',200,oauthFormHeaders('https://accounts.google.com'));
-     const actor=webActor(user),wardrobes=await store.lists(actor),selected=wardrobes.find(x=>x.id===url.searchParams.get('wardrobe'))||wardrobes[0];
-     const items=selected?await store.listItems(actor,selected.id):[];
-     const nav=wardrobes.map(w=>'<li><a href="/?wardrobe='+encodeURIComponent(w.id)+'">'+e(w.name)+'</a> <small>'+e(w.role)+'</small></li>').join('');
-     const cards=items.map(i=>'<section><strong>'+e(i.name)+'</strong><p>'+e(i.category)+' · '+e(i.color||'Not specified')+'</p><small>'+e(i.brand||'')+' '+e(i.size||'')+'</small></section>').join('');
-     const form=selected&&selected.role!=='viewer'?'<section><h2>Add an item</h2><form method="post" action="/items/add"><input name="wardrobe_id" type="hidden" value="'+e(selected.id)+'"><input name="request_id" type="hidden" value="'+randomToken()+'"><label>Name <input required name="name" maxlength="120"></label><label>Category <input required name="category" maxlength="40"></label><label>Brand <input name="brand" maxlength="80"></label><label>Color <input name="color" maxlength="80"></label><label>Size <input name="size" maxlength="80"></label><button>Add item</button></form></section>':'';
-     return page('Your wardrobe','<h1>'+e(selected?.name||'Wardrobe')+'</h1><p>'+e(user.display_name)+'</p><ul>'+nav+'</ul>'+ (cards||'<p>No items yet.</p>')+form+'<form method="post" action="/auth/logout"><button>Sign out of the website</button></form>');
+     if(!user)return landing();
+     const actor=webActor(user),wardrobes=await store.lists(actor),selected=url.searchParams.get('wardrobe')||wardrobes[0]?.id;
+     if(!selected)return page('Wardrobe','<h1>No wardrobe found</h1><p>Please sign out and sign in again.</p>');
+     const c=await store.catalog(actor,selected,{query:url.searchParams.get('q'),category:url.searchParams.get('category'),status:url.searchParams.get('status'),sort:url.searchParams.get('sort'),page:url.searchParams.get('page')});
+     return catalogView(user,wardrobes,c,url.searchParams.get('view')==='rail'?'rail':'grid',await photoIds(env.MEDIA,c.items),env.APP_ORIGIN);
    }
    return json({error:'Not found'},404);
-  }catch(error){const status=error instanceof AppError?error.status:500;const message=error instanceof AppError?error.message:'Request could not be completed';return path.startsWith('/api/')?json({error:message},status):page('Wardrobe', '<h1>'+e(message)+'</h1><p><a href="/">Return home</a></p>',status);}
+  }catch(error){const status=error instanceof AppError?error.status:500;const message=error instanceof AppError?error.message:'Request could not be completed';return (path.startsWith('/api/')||path==='/media/photo')?json({error:message},status):page('Wardrobe', '<h1>'+e(message)+'</h1><p><a href="/">Return home</a></p>',status);}
  }
 };
 const provider=new OAuthProvider({

@@ -5,7 +5,7 @@ import {readFileSync} from 'node:fs';
 import {hash,pkce} from '../src/security.mjs';
 const origin='https://dev-wardrobe.example.test';
 test('Worker runtime: health, OAuth discovery and challenge, fail-closed alternate host',async()=>{
- const vars={RUNTIME_MODE:'preview',APP_ORIGIN:origin,GOOGLE_CLIENT_ID:'synthetic',GOOGLE_CLIENT_SECRET:'synthetic',DEV_ALLOWED_EMAILS:'a@example.test'};
+ const vars={RUNTIME_MODE:'preview',APP_ORIGIN:origin,GOOGLE_CLIENT_ID:'synthetic',GOOGLE_CLIENT_SECRET:'synthetic',DEV_ALLOWED_EMAILS:'a@example.test,b@example.test'};
  const mf=new Miniflare({workers:[{config:{name:'wardrobe-test',type:'worker',compatibilityDate:'2026-09-18',compatibilityFlags:['nodejs_compat'],
    manifest:{mainModule:'index.js',modulesRoot:process.cwd()+'/dist',modules:{'index.js':{type:'esm',contents:readFileSync('dist/index.js','utf8')}}},
    env:{...Object.fromEntries(Object.entries(vars).map(([k,v])=>[k,{type:'text',value:v}])),DB:{type:'d1',id:'test-db'},OAUTH_KV:{type:'kv',id:'test-kv'},MEDIA:{type:'r2',name:'test-media'}}
@@ -52,6 +52,44 @@ test('Worker runtime: health, OAuth discovery and challenge, fail-closed alterna
   const call=await mf.dispatchFetch(origin+'/mcp',{method:'POST',headers:{Authorization:'Bearer '+access,'content-type':'application/json','accept':'application/json, text/event-stream','mcp-protocol-version':'2025-03-26'},body:JSON.stringify({jsonrpc:'2.0',id:2,method:'tools/call',params:{name:'add_item',arguments:{wardrobe_id:'wa',request_id:'test',name:'Synthetic shirt',category:'Top'}}})});
   assert.equal(call.status,200);const raw=await call.text();assert.match(raw,/Synthetic shirt/);
   assert.equal((await db.prepare("SELECT count(*) AS n FROM items").first()).n,1);
+  // Exercise rendered catalog and HTML forms against actual D1 and R2 in a synthetic two-user environment.
+  const uid=(await db.prepare('SELECT id FROM items WHERE wardrobe_id=?').bind('wa').first()).id;
+  const cookieA=baseCookie,cookieB='__Host-wardrobe_session='+'c'.repeat(64);
+  await db.prepare("INSERT INTO users(id,google_sub,email,display_name) VALUES('b','sub-b','b@example.test','B')").run();
+  await db.prepare("INSERT INTO wardrobes(id,owner_id,name) VALUES('wb','b','B wardrobe')").run();
+  await db.prepare("INSERT INTO web_sessions VALUES(?,?,?)").bind(await hash('c'.repeat(64)),'b',Math.floor(Date.now()/1000)+600).run();
+  const get=(path,cookie=cookieA)=>mf.dispatchFetch(origin+path,{headers:{cookie},redirect:'manual'});
+  const post=async(path,data,cookie=cookieA)=>{const req=new Request(origin+path,{method:'POST',headers:{cookie,origin},body:data instanceof FormData?data:new URLSearchParams(data)});return mf.dispatchFetch(origin+path,{method:'POST',headers:req.headers,body:await req.arrayBuffer(),redirect:'manual'});};
+  const home=await get('/?wardrobe=wa&q=Synthetic&view=rail');assert.equal(home.status,200);assert.match(await home.text(),/Synthetic shirt/);
+  const denied=await get('/?wardrobe=wa',cookieB);assert.equal(denied.status,404);
+  assert.equal((await get('/items/new?wardrobe=wa')).status,200);
+  assert.equal((await post('/items/update',{wardrobe_id:'wa',item_id:uid,name:'Edited shirt',category:'Top',notes:'Test notes'},cookieB)).status,404);
+  assert.equal((await post('/items/update',{wardrobe_id:'wa',item_id:uid,name:'Edited shirt',category:'Top',notes:'Test notes'})).status,303);
+  assert.match(await (await get('/item?wardrobe=wa&item='+uid)).text(),/Edited shirt/);
+  assert.equal((await post('/items/status',{wardrobe_id:'wa',item_id:uid,status:'archived'})).status,303);
+  assert.match(await (await get('/?wardrobe=wa&status=archived')).text(),/Edited shirt/);
+  assert.equal((await post('/items/status',{wardrobe_id:'wa',item_id:uid,status:'active'})).status,303);
+  const photo=new FormData();photo.set('wardrobe_id','wa');photo.set('item_id',uid);
+  photo.set('photo',new Blob([Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jWk0AAAAASUVORK5CYII=','base64')],{type:'image/png'}),'test.png');
+  const deniedPhoto=await post('/media/upload',photo,cookieB);assert.equal(deniedPhoto.status,404,(await deniedPhoto.text()).match(/<h1>(.*?)<\/h1>/)?.[1]);
+  assert.equal((await post('/media/upload',photo)).status,303);
+  const photoPath='/media/photo?wardrobe=wa&item='+uid;
+  assert.equal((await get(photoPath,cookieB)).status,404);
+  const photoResponse=await get(photoPath);assert.equal(photoResponse.status,200);assert.equal(photoResponse.headers.get('content-type'),'image/png');assert.ok((await photoResponse.arrayBuffer()).byteLength>12);
+  assert.match(await (await get('/item?wardrobe=wa&item='+uid)).text(),/\/media\/photo/);
+  assert.equal((await post('/wardrobes/grant',{wardrobe_id:'wa',email:'b@example.test',role:'viewer'})).status,303);
+  assert.equal((await get(photoPath,cookieB)).status,200);
+  assert.equal((await get('/wardrobes/manage?wardrobe=wa',cookieB)).status,404);
+  assert.equal((await post('/items/status',{wardrobe_id:'wa',item_id:uid,status:'archived'},cookieB)).status,404);
+  assert.equal((await post('/wardrobes/grant',{wardrobe_id:'wa',email:'b@example.test',role:'editor'})).status,303);
+  assert.equal((await post('/items/status',{wardrobe_id:'wa',item_id:uid,status:'archived'},cookieB)).status,303);
+  assert.equal((await post('/wardrobes/revoke',{wardrobe_id:'wa',user_id:'b'})).status,303);
+  assert.equal((await get(photoPath,cookieB)).status,404);
+  assert.equal((await get('/?wardrobe=wa',cookieB)).status,404);
+  const wardrobeForm=await post('/wardrobes/create',{request_id:'d'.repeat(64),name:'Synthetic travel'});
+  assert.equal(wardrobeForm.status,303);
+  assert.match(await (await get(wardrobeForm.headers.get('location'))).text(),/Synthetic travel/);
+  const cross=await mf.dispatchFetch(origin+'/items/status',{method:'POST',headers:{cookie:cookieA,origin:'https://foreign.test'},body:new URLSearchParams({wardrobe_id:'wa',item_id:uid,status:'active'}),redirect:'manual'});assert.equal(cross.status,403);
   const other=await mf.dispatchFetch('https://other.example.test/health');assert.equal(other.status,503);
  }finally{await mf.dispose();}
 });
